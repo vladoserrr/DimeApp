@@ -348,11 +348,15 @@ app.post("/telegram/webhook", async (req, res) => {
       store.loginCodes[digest] = { userId, firstName: callback.from.first_name || "", username: callback.from.username || "", expiresAt: Date.now() + 5 * 60 * 1000, used: false };
       saveStore();
       await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: "Код готов. Он действует 5 минут." });
-      await telegram("editMessageText", { chat_id: callback.message.chat.id, message_id: callback.message.message_id, text: "Твой код для входа в ЕКБcoin:\n\n" + code + "\n\nВведи его на сайте. Код одноразовый и действует 5 минут. Никому его не пересылай." });
+      await telegram("editMessageText", { chat_id: callback.message.chat.id, message_id: callback.message.message_id, text: "Твой код для входа:\n\n" + code + "\n\nВведи его на сайте. Код одноразовый и действует 5 минут. Никому его не пересылай." });
       return;
     }
     if (msg?.text && msg.chat?.id && msg.text.trim().split(/\s+/)[0].startsWith("/start")) {
-      await telegram("sendMessage", { chat_id: msg.chat.id, text: "Чтобы войти в ЕКБcoin через браузер, нажми кнопку ниже. Я выдам персональный одноразовый код для привязки твоего Telegram-аккаунта.", reply_markup: { inline_keyboard: [[{ text: "Получить код", callback_data: "get_login_code" }]] } });
+      await telegram("sendMessage", { chat_id: msg.chat.id, text: "Открывай приложение по кнопке ниже 👇", reply_markup: { inline_keyboard: [[{ text: "Открыть приложение", url: APP_URL }]] } });
+      return;
+    }
+    if (msg?.text && msg.chat?.id && msg.text.trim().split(/\s+/)[0].startsWith("/code")) {
+      await telegram("sendMessage", { chat_id: msg.chat.id, text: "Нажми кнопку, чтобы получить одноразовый код для входа на сайте. Код действует 5 минут.", reply_markup: { inline_keyboard: [[{ text: "Получить код", callback_data: "get_login_code" }]] } });
     }
   } catch (e) { console.error("Telegram webhook error:", e.message); }
 });
@@ -369,4 +373,4 @@ if (BOT_TOKEN) {
     }).then(r => r.json()).then(d => console.log("Telegram webhook:", d.ok ? "registered" : d.description)).catch(e => console.error("Webhook setup failed:", e.message));
   }
 }
-app.listen(PORT, "0.0.0.0", () => console.log("ЕКБcoin social app listening on 0.0.0.0:" + PORT));
+app.listen(PORT, "0.0.0.0", () => console.log("Social app listening on 0.0.0.0:" + PORT));
