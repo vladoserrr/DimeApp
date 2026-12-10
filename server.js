@@ -4,7 +4,7 @@ const fs = require("fs");
 const path = require("path");
 
 const app = express();
-const PORT = Number(process.env.PORT) || 8089;
+const PORT = 8089;
 const BOT_TOKEN = String(process.env.TELEGRAM_BOT_TOKEN || "");
 const DATA_DIR = process.env.DIME_DATA_DIR || path.join(__dirname, "data");
 const MEDIA_DIR = path.join(DATA_DIR, "media");
