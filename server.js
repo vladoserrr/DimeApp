@@ -4,7 +4,7 @@ const fs = require("fs");
 const path = require("path");
 
 const app = express();
-const PORT = Number(process.env.PORT) || 8080;
+const PORT = Number(process.env.PORT) || 8089;
 const BOT_TOKEN = String(process.env.TELEGRAM_BOT_TOKEN || "");
 const DATA_DIR = process.env.DIME_DATA_DIR || path.join(__dirname, "data");
 const MEDIA_DIR = path.join(DATA_DIR, "media");
@@ -284,4 +284,4 @@ if (BOT_TOKEN) {
     }).then(r => r.json()).then(d => console.log("Telegram webhook:", d.ok ? "registered" : d.description)).catch(e => console.error("Webhook setup failed:", e.message));
   }
 }
-app.listen(PORT, () => console.log("ЕКБcoin social app listening on " + PORT));
+app.listen(PORT, "0.0.0.0", () => console.log("ЕКБcoin social app listening on 0.0.0.0:" + PORT));
