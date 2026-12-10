@@ -21,9 +21,9 @@ app.use(express.static(path.join(__dirname, "public")));
 function readStore() {
   try {
     const data = JSON.parse(fs.readFileSync(STORE_FILE, "utf8"));
-    return { users: data.users || {}, votes: data.votes || {}, responses: data.responses || {}, deliveries: data.deliveries || {}, starsLog: data.starsLog || {} };
+    return { users: data.users || {}, votes: data.votes || {}, responses: data.responses || {}, deliveries: data.deliveries || {}, starsLog: data.starsLog || {}, loginCodes: data.loginCodes || {} };
   } catch {
-    return { users: {}, votes: {}, responses: {}, deliveries: {}, starsLog: {} };
+    return { users: {}, votes: {}, responses: {}, deliveries: {}, starsLog: {}, loginCodes: {} };
   }
 }
 let store = readStore();
@@ -109,6 +109,19 @@ app.get("/api/config", async (_req, res) => {
 app.post("/api/auth/telegram", (req, res) => {
   const user = verifyTelegramLogin(req.body);
   if (!user) return res.status(401).json({ error: "Telegram не подтвердил вход. Попробуй ещё раз." });
+  const token = signSession({ user, exp: Date.now() + 30 * 24 * 60 * 60 * 1000 });
+  res.setHeader("Set-Cookie", "ekb_session=" + encodeURIComponent(token) + "; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000");
+  res.json({ ok: true });
+});
+app.post("/api/auth/code", (req, res) => {
+  const code = String(req.body?.code || "").trim().toUpperCase().replace(/\s+/g, "");
+  if (!/^[A-HJ-NP-Z2-9]{8}$/.test(code)) return res.status(400).json({ error: "Введи восьмизначный код из Telegram." });
+  const digest = crypto.createHash("sha256").update(code).digest("hex");
+  const entry = store.loginCodes[digest];
+  if (!entry || entry.used || entry.expiresAt < Date.now()) return res.status(401).json({ error: "Код неверный или уже истёк. Получи новый код у бота." });
+  delete store.loginCodes[digest];
+  saveStore();
+  const user = { id: Number(entry.userId), first_name: entry.firstName || "", username: entry.username || "" };
   const token = signSession({ user, exp: Date.now() + 30 * 24 * 60 * 60 * 1000 });
   res.setHeader("Set-Cookie", "ekb_session=" + encodeURIComponent(token) + "; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000");
   res.json({ ok: true });
@@ -319,17 +332,29 @@ app.get("/api/menu", auth, requireProfile, (req, res) => {
 app.post("/telegram/webhook", async (req, res) => {
   if (WEBHOOK_SECRET && req.get("X-Telegram-Bot-Api-Secret-Token") !== WEBHOOK_SECRET) return res.sendStatus(403);
   res.sendStatus(200);
-  const msg = req.body?.message;
-  if (!msg?.text || !msg.chat?.id || !BOT_TOKEN) return;
-  if (msg.text.trim().split(/\s+/)[0].startsWith("/start")) {
-    try {
-      const url = APP_URL || ("https://" + req.get("host"));
-      await fetch("https://api.telegram.org/bot" + BOT_TOKEN + "/sendMessage", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ chat_id: msg.chat.id, text: "Добро пожаловать в ЕКБcoin! Создай анкету и знакомься с людьми из своего города.", reply_markup: { inline_keyboard: [[{ text: "Открыть ЕКБcoin", web_app: { url } }]] } })
-      });
-    } catch (e) { console.error("Telegram /start error:", e.message); }
+  const update = req.body || {}, msg = update.message, callback = update.callback_query;
+  if (!BOT_TOKEN) return;
+  async function telegram(method, body) {
+    const r = await fetch("https://api.telegram.org/bot" + BOT_TOKEN + "/" + method, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    return r.json();
   }
+  try {
+    if (callback?.data === "get_login_code" && callback.from?.id && callback.message?.chat?.id) {
+      const userId = String(callback.from.id);
+      for (const [hash, entry] of Object.entries(store.loginCodes)) if (entry.userId === userId || entry.expiresAt < Date.now()) delete store.loginCodes[hash];
+      const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; let code = "";
+      for (let i = 0; i < 8; i++) code += alphabet[crypto.randomInt(alphabet.length)];
+      const digest = crypto.createHash("sha256").update(code).digest("hex");
+      store.loginCodes[digest] = { userId, firstName: callback.from.first_name || "", username: callback.from.username || "", expiresAt: Date.now() + 5 * 60 * 1000, used: false };
+      saveStore();
+      await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: "Код готов. Он действует 5 минут." });
+      await telegram("editMessageText", { chat_id: callback.message.chat.id, message_id: callback.message.message_id, text: "Твой код для входа в ЕКБcoin:\\n\\n" + code + "\\n\\nВведи его на сайте. Код одноразовый и действует 5 минут. Никому его не пересылай." });
+      return;
+    }
+    if (msg?.text && msg.chat?.id && msg.text.trim().split(/\\s+/)[0].startsWith("/start")) {
+      await telegram("sendMessage", { chat_id: msg.chat.id, text: "Чтобы войти в ЕКБcoin через браузер, нажми кнопку ниже. Я выдам персональный одноразовый код для привязки твоего Telegram-аккаунта.", reply_markup: { inline_keyboard: [[{ text: "Получить код", callback_data: "get_login_code" }]] } });
+    }
+  } catch (e) { console.error("Telegram webhook error:", e.message); }
 });
 app.get("/health", (_req, res) => res.json({ ok: true }));
 app.use((err, _req, res, _next) => { console.error(err); res.status(500).json({ error: "Внутренняя ошибка сервера." }); });
