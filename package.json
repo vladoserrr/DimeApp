@@ -1,6 +1,6 @@
 {
-  "name": "dime-casino",
-  "version": "1.0.0",
+  "name": "ekbcoin-social",
+  "version": "2.0.0",
   "private": true,
   "scripts": {
     "start": "node server.js"
