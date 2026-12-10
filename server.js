@@ -50,13 +50,73 @@ function telegramUser(initData) {
     return user.id ? user : null;
   } catch { return null; }
 }
+function signSession(payload) {
+  const encoded = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const signature = crypto.createHmac("sha256", BOT_TOKEN).update("session:" + encoded).digest("hex");
+  return encoded + "." + signature;
+}
+function sessionUser(token) {
+  try {
+    if (!BOT_TOKEN || !token) return null;
+    const [encoded, signature] = String(token).split(".");
+    if (!encoded || !signature) return null;
+    const expected = crypto.createHmac("sha256", BOT_TOKEN).update("session:" + encoded).digest("hex");
+    const a = Buffer.from(signature, "hex"), b = Buffer.from(expected, "hex");
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+    if (!payload.user?.id || !Number.isFinite(payload.exp) || payload.exp < Date.now()) return null;
+    return payload.user;
+  } catch { return null; }
+}
 function auth(req, res, next) {
-  const user = telegramUser(req.get("X-Telegram-Init-Data"));
-  if (!user) return res.status(401).json({ error: "Открой приложение через Telegram, чтобы продолжить." });
+  const cookie = String(req.headers.cookie || "").split(";").map(x => x.trim()).find(x => x.startsWith("ekb_session="));
+  const token = cookie ? decodeURIComponent(cookie.slice("ekb_session=".length)) : "";
+  const user = telegramUser(req.get("X-Telegram-Init-Data")) || sessionUser(token);
+  if (!user) return res.status(401).json({ error: "Войди через Telegram, чтобы продолжить.", authRequired: true });
   req.telegramUser = user;
   req.userId = String(user.id);
   next();
 }
+function verifyTelegramLogin(data) {
+  try {
+    if (!BOT_TOKEN || !data || typeof data !== "object") return null;
+    const values = { ...data };
+    const hash = String(values.hash || "");
+    delete values.hash;
+    const authDate = Number(values.auth_date);
+    if (!/^[a-f0-9]{64}$/i.test(hash) || !Number.isFinite(authDate) ||
+        Date.now() / 1000 - authDate > 86400 || authDate > Date.now() / 1000 + 60) return null;
+    const check = Object.keys(values).sort().map(k => k + "=" + String(values[k])).join("\n");
+    const secret = crypto.createHash("sha256").update(BOT_TOKEN).digest();
+    const expected = crypto.createHmac("sha256", secret).update(check).digest("hex");
+    const a = Buffer.from(hash, "hex"), b = Buffer.from(expected, "hex");
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const id = Number(values.id);
+    if (!Number.isSafeInteger(id) || id <= 0) return null;
+    return { id, first_name: String(values.first_name || ""), last_name: String(values.last_name || ""),
+      username: String(values.username || ""), photo_url: String(values.photo_url || "") };
+  } catch { return null; }
+}
+app.get("/api/config", async (_req, res) => {
+  if (!BOT_TOKEN) return res.status(503).json({ error: "Авторизация Telegram не настроена." });
+  try {
+    const r = await fetch("https://api.telegram.org/bot" + BOT_TOKEN + "/getMe");
+    const d = await r.json();
+    if (!d.ok || !d.result?.username) return res.status(503).json({ error: "Не удалось получить имя Telegram-бота." });
+    res.json({ botUsername: d.result.username });
+  } catch { res.status(503).json({ error: "Не удалось подключиться к Telegram." }); }
+});
+app.post("/api/auth/telegram", (req, res) => {
+  const user = verifyTelegramLogin(req.body);
+  if (!user) return res.status(401).json({ error: "Telegram не подтвердил вход. Попробуй ещё раз." });
+  const token = signSession({ user, exp: Date.now() + 30 * 24 * 60 * 60 * 1000 });
+  res.setHeader("Set-Cookie", "ekb_session=" + encodeURIComponent(token) + "; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000");
+  res.json({ ok: true });
+});
+app.post("/api/auth/logout", (_req, res) => {
+  res.setHeader("Set-Cookie", "ekb_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0");
+  res.json({ ok: true });
+});
 function currentUser(id) {
   return store.users[id] || null;
 }
