@@ -21,9 +21,9 @@ app.use(express.static(path.join(__dirname, "public")));
 function readStore() {
   try {
     const data = JSON.parse(fs.readFileSync(STORE_FILE, "utf8"));
-    return { users: data.users || {}, votes: data.votes || {}, deliveries: data.deliveries || {}, starsLog: data.starsLog || {} };
+    return { users: data.users || {}, votes: data.votes || {}, responses: data.responses || {}, deliveries: data.deliveries || {}, starsLog: data.starsLog || {} };
   } catch {
-    return { users: {}, votes: {}, deliveries: {}, starsLog: {} };
+    return { users: {}, votes: {}, responses: {}, deliveries: {}, starsLog: {} };
   }
 }
 let store = readStore();
@@ -178,8 +178,48 @@ app.post("/api/vote", auth, requireProfile, (req, res) => {
   if (previous === "dislike") target.dislikes = Math.max(0, (Number(target.dislikes) || 0) - 1);
   if (type === "like") target.likes = (Number(target.likes) || 0) + 1;
   else target.dislikes = (Number(target.dislikes) || 0) + 1;
-  store.votes[key] = type; saveStore();
+  store.votes[key] = type; req.profile.lastVoteAt = Date.now(); saveStore();
   res.json({ ok: true, likes: target.likes, dislikes: target.dislikes });
+});
+app.get("/api/notifications", auth, requireProfile, (req, res) => {
+  const uid = req.userId;
+  const items = [];
+  for (const [key, type] of Object.entries(store.votes)) {
+    const [fromId, toId] = key.split(":");
+    if (toId !== uid || !currentUser(fromId)) continue;
+    const state = store.responses[uid + ":" + fromId];
+    if (state === "ignored" || state === "mutual" || state === "seen") continue;
+    items.push({ id: fromId, kind: "vote", vote: type, profile: publicProfile(currentUser(fromId)), createdAt: currentUser(fromId).lastVoteAt || currentUser(fromId).createdAt || 0 });
+  }
+  for (const [key, state] of Object.entries(store.responses)) {
+    if (state !== "mutual") continue;
+    const [responderId, voterId] = key.split(":");
+    if (voterId !== uid || !currentUser(responderId)) continue;
+    items.push({ id: responderId, kind: "mutual", profile: publicProfile(currentUser(responderId)), createdAt: currentUser(responderId).lastVoteAt || currentUser(responderId).createdAt || 0 });
+  }
+  items.sort((a, b) => b.createdAt - a.createdAt);
+  res.json({ items, pending: items.length });
+});
+app.post("/api/notifications/respond", auth, requireProfile, (req, res) => {
+  const fromId = String(req.body.fromId || "");
+  const action = req.body.action;
+  const other = currentUser(fromId);
+  if (!other || !other.published || !sameAudience(req.profile, other) || fromId === req.userId)
+    return res.status(404).json({ error: "Пользователь недоступен." });
+  const voteKey = fromId + ":" + req.userId;
+  if (action === "mutual") {
+    if (!store.votes[voteKey]) return res.status(409).json({ error: "Уведомление уже недоступно." });
+    store.responses[req.userId + ":" + fromId] = "mutual";
+  } else if (action === "ignore") {
+    store.responses[req.userId + ":" + fromId] = "ignored";
+  } else if (action === "seen") {
+    if (store.responses[fromId + ":" + req.userId] === "mutual") store.responses[fromId + ":" + req.userId] = "seen";
+    else return res.status(409).json({ error: "Уведомление уже просмотрено." });
+  } else {
+    return res.status(400).json({ error: "Неизвестное действие." });
+  }
+  saveStore();
+  res.json({ ok: true });
 });
 app.post("/api/send-photo", auth, requireProfile, (req, res) => {
   const targetId = String(req.body.targetId || "");
