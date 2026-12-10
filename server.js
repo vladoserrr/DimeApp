@@ -315,9 +315,8 @@ app.get("/api/inbox", auth, requireProfile, (req, res) => {
   res.json({ items });
 });
 app.get("/api/top", auth, requireProfile, (req, res) => {
-  if (!req.profile.gender || !req.profile.showGender) return res.status(409).json({ error: "Сначала укажи настройки анкет.", preferencesRequired: true });
   const mode = req.query.mode === "dislikes" ? "dislikes" : "likes";
-  const list = Object.values(store.users).filter(u => u.published && sameAudience(req.profile, u))
+  const list = Object.values(store.users).filter(u => u.published && ageGroup(req.profile.age) === ageGroup(u.age))
     .sort((a, b) => (Number(b[mode]) || 0) - (Number(a[mode]) || 0) || (Number(b.likes) || 0) - (Number(a.likes) || 0))
     .slice(0, 50).map((u, i) => ({ ...publicProfile(u), rank: i + 1 }));
   res.json({ mode, profiles: list });
