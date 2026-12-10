@@ -159,7 +159,8 @@ app.put("/api/preferences", auth, requireProfile, (req, res) => {
   res.json({ ok: true });
 });
 app.get("/api/feed", auth, requireProfile, (req, res) => {
-  const viewer = req.profile;\n  if (!viewer.gender || !viewer.showGender) return res.status(409).json({ error: "Сначала укажи свой пол и кого хочешь видеть.", preferencesRequired: true });
+  const viewer = req.profile;
+  if (!viewer.gender || !viewer.showGender) return res.status(409).json({ error: "Сначала укажи свой пол и кого хочешь видеть.", preferencesRequired: true });
   const skip = new Set([req.userId, ...Object.keys(store.votes).filter(k => k.startsWith(req.userId + ":")).map(k => k.split(":")[1])]);
   const profiles = Object.values(store.users).filter(u => u.published && u.photo && !skip.has(u.id) && sameAudience(viewer, u))
     .sort((a, b) => (b.publishedAt || 0) - (a.publishedAt || 0)).slice(0, 40);
@@ -240,7 +241,8 @@ app.get("/api/inbox", auth, requireProfile, (req, res) => {
     .map(d => ({ id: d.id, from: publicProfile(currentUser(d.from) || { id: d.from, name: "Пользователь", age: "?", city: "", gender: "male", likes: 0, dislikes: 0 }), photo: "/api/media/" + encodeURIComponent(d.photo), createdAt: d.createdAt }));
   res.json({ items });
 });
-app.get("/api/top", auth, requireProfile, (req, res) => {\n  if (!req.profile.gender || !req.profile.showGender) return res.status(409).json({ error: "Сначала укажи настройки анкет.", preferencesRequired: true });
+app.get("/api/top", auth, requireProfile, (req, res) => {
+  if (!req.profile.gender || !req.profile.showGender) return res.status(409).json({ error: "Сначала укажи настройки анкет.", preferencesRequired: true });
   const mode = req.query.mode === "dislikes" ? "dislikes" : "likes";
   const list = Object.values(store.users).filter(u => u.published && sameAudience(req.profile, u))
     .sort((a, b) => (Number(b[mode]) || 0) - (Number(a[mode]) || 0) || (Number(b.likes) || 0) - (Number(a.likes) || 0))
