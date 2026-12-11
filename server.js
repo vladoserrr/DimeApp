@@ -21,9 +21,9 @@ app.use(express.static(path.join(__dirname, "public")));
 function readStore() {
   try {
     const data = JSON.parse(fs.readFileSync(STORE_FILE, "utf8"));
-    return { users: data.users || {}, votes: data.votes || {}, responses: data.responses || {}, deliveries: data.deliveries || {}, starsLog: data.starsLog || {}, loginCodes: data.loginCodes || {}, collectionStates: data.collectionStates || {}, collectionLinks: data.collectionLinks || {} };
+    return { users: data.users || {}, votes: data.votes || {}, responses: data.responses || {}, deliveries: data.deliveries || {}, starsLog: data.starsLog || {}, loginCodes: data.loginCodes || {}, collectionStates: data.collectionStates || {}, collectionLinks: data.collectionLinks || {}, collections: data.collections || {} };
   } catch {
-    return { users: {}, votes: {}, responses: {}, deliveries: {}, starsLog: {}, loginCodes: {}, collectionStates: {}, collectionLinks: {} };
+    return { users: {}, votes: {}, responses: {}, deliveries: {}, starsLog: {}, loginCodes: {}, collectionStates: {}, collectionLinks: {}, collections: {} };
   }
 }
 let store = readStore();
@@ -328,6 +328,25 @@ app.get("/api/stars", auth, (req, res) => {
 app.get("/api/menu", auth, requireProfile, (req, res) => {
   res.json({ profile: publicProfile(req.profile), inboxCount: Object.values(store.deliveries).filter(d => d.to === req.userId).length });
 });
+async function finishCollectionSetup(uid, chatId, state, telegram) {
+  const me = await telegram("getMe", {});
+  const username = me?.result?.username;
+  if (!me?.ok || !username) {
+    await telegram("sendMessage", { chat_id: chatId, text: "Не удалось создать ссылку. Попробуй ещё раз.", reply_markup: { inline_keyboard: [[{ text: "В меню", callback_data: "collection_menu" }]] } });
+    return;
+  }
+  store.users[uid] = { ...(store.users[uid] || {}), bank: state.bank, phone: state.phone };
+  store.collections[uid] ||= [];
+  const number = store.collections[uid].reduce((max, x) => Math.max(max, Number(x.number) || 0), 0) + 1;
+  const id = crypto.randomBytes(8).toString("hex"), token = crypto.randomBytes(18).toString("hex");
+  const link = "https://t.me/" + username + "?start=collect_" + token;
+  const item = { id, number, bank: state.bank, phone: state.phone, comment: state.comment || "", link, createdAt: Date.now() };
+  store.collections[uid].push(item);
+  store.collectionLinks[token] = { userId: uid, collectionId: id, createdAt: Date.now() };
+  delete store.collectionStates[uid];
+  saveStore();
+  await telegram("sendMessage", { chat_id: chatId, text: "Сбор №" + number + " создан!\\n" + (item.comment ? "Комментарий: " + item.comment + "\\n" : "") + "\\nИндивидуальная ссылка:\\n" + link, reply_markup: { inline_keyboard: [[{ text: "Мои сборы", callback_data: "collection_list" }], [{ text: "В меню", callback_data: "collection_menu" }]] } });
+}
 app.post("/telegram/webhook", async (req, res) => {
   if (WEBHOOK_SECRET && req.get("X-Telegram-Bot-Api-Secret-Token") !== WEBHOOK_SECRET) return res.sendStatus(403);
   res.sendStatus(200);
@@ -341,9 +360,18 @@ app.post("/telegram/webhook", async (req, res) => {
     const mainMenu = async (chatId, text = "Выбери действие:") => {
       await telegram("sendMessage", { chat_id: chatId, text, reply_markup: { inline_keyboard: [
         [{ text: "Создать сбор", callback_data: "collection_create" }],
+        [{ text: "Мои сборы", callback_data: "collection_list" }],
         [{ text: "Мои реквизиты", callback_data: "collection_details" }]
       ] } });
     };
+    const cancelKeyboard = [[{ text: "Отмена", callback_data: "collection_menu" }]];
+    const sendBankChoices = async (chatId, mode) => telegram("sendMessage", { chat_id: chatId, text: mode === "edit" ? "Изменение реквизитов. Выбери банк:" : "Выбери банк для нового сбора:", reply_markup: { inline_keyboard: [
+      [{ text: "Сбер", callback_data: "collection_bank_sber" }],
+      [{ text: "Т-Банк", callback_data: "collection_bank_tbank" }],
+      [{ text: "ВТБ", callback_data: "collection_bank_vtb" }],
+      [{ text: "Озон", callback_data: "collection_bank_ozon" }],
+      cancelKeyboard[0]
+    ] } });
     if (callback?.data === "collection_menu" && callback.message?.chat?.id) {
       delete store.collectionStates[String(callback.from.id)];
       saveStore();
@@ -357,13 +385,32 @@ app.post("/telegram/webhook", async (req, res) => {
       store.collectionStates[uid] = { mode, step: "bank" };
       saveStore();
       await telegram("answerCallbackQuery", { callback_query_id: callback.id });
-      await telegram("sendMessage", { chat_id: callback.message.chat.id, text: mode === "create" ? "Выбери банк для сбора:" : "Изменение реквизитов. Выбери банк:", reply_markup: { inline_keyboard: [
-        [{ text: "Сбер", callback_data: "collection_bank_sber" }],
-        [{ text: "Т-Банк", callback_data: "collection_bank_tbank" }],
-        [{ text: "ВТБ", callback_data: "collection_bank_vtb" }],
-        [{ text: "Озон", callback_data: "collection_bank_ozon" }],
-        [{ text: "Отмена", callback_data: "collection_menu" }]
-      ] } });
+      await sendBankChoices(callback.message.chat.id, mode);
+      return;
+    }
+    if (callback?.data === "collection_list") {
+      const uid = String(callback.from.id);
+      const list = (store.collections[uid] || []).slice().sort((x, y) => x.number - y.number);
+      await telegram("answerCallbackQuery", { callback_query_id: callback.id });
+      if (!list.length) {
+        await telegram("sendMessage", { chat_id: callback.message.chat.id, text: "У тебя пока нет созданных сборов.", reply_markup: { inline_keyboard: [[{ text: "Создать сбор", callback_data: "collection_create" }], ...cancelKeyboard] } });
+      } else {
+        const rows = list.map(item => [{ text: "Сбор №" + item.number, callback_data: "collection_show_" + item.id }]);
+        rows.push(cancelKeyboard[0]);
+        await telegram("sendMessage", { chat_id: callback.message.chat.id, text: "Твои сборы. Выбери номер, чтобы посмотреть ссылку:", reply_markup: { inline_keyboard: rows } });
+      }
+      return;
+    }
+    if (callback?.data?.startsWith("collection_show_")) {
+      const uid = String(callback.from.id);
+      const id = callback.data.slice("collection_show_".length);
+      const item = (store.collections[uid] || []).find(x => x.id === id);
+      await telegram("answerCallbackQuery", { callback_query_id: callback.id });
+      if (!item) {
+        await telegram("sendMessage", { chat_id: callback.message.chat.id, text: "Сбор не найден.", reply_markup: { inline_keyboard: cancelKeyboard } });
+        return;
+      }
+      await telegram("sendMessage", { chat_id: callback.message.chat.id, text: "Сбор №" + item.number + "\\nБанк: " + item.bank + "\\nНомер: " + item.phone + (item.comment ? "\\nКомментарий: " + item.comment : "") + "\\n\\nИндивидуальная ссылка:\\n" + item.link, reply_markup: { inline_keyboard: [[{ text: "Назад к моим сборам", callback_data: "collection_list" }], cancelKeyboard[0]] } });
       return;
     }
     if (callback?.data?.startsWith("collection_bank_")) {
@@ -379,47 +426,72 @@ app.post("/telegram/webhook", async (req, res) => {
       state.step = "phone";
       saveStore();
       await telegram("answerCallbackQuery", { callback_query_id: callback.id });
-      await telegram("sendMessage", { chat_id: callback.message.chat.id, text: "Введи номер телефона, привязанный к выбранному банку:", reply_markup: { inline_keyboard: [[{ text: "Отмена", callback_data: "collection_menu" }]] } });
+      await telegram("sendMessage", { chat_id: callback.message.chat.id, text: "Введи номер телефона, привязанный к выбранному банку:", reply_markup: { inline_keyboard: cancelKeyboard } });
+      return;
+    }
+    if (callback?.data === "collection_skip_comment") {
+      const uid = String(callback.from.id), state = store.collectionStates[uid];
+      if (!state || state.step !== "comment") {
+        await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: "Шаг уже завершён." });
+        return;
+      }
+      state.comment = "";
+      state.step = "finish";
+      await telegram("answerCallbackQuery", { callback_query_id: callback.id });
+      const msgText = state.mode === "edit" ? "Реквизиты сохранены." : "Комментарий пропущен. Сбор будет создан.";
+      await telegram("sendMessage", { chat_id: callback.message.chat.id, text: msgText, reply_markup: { inline_keyboard: [[{ text: "Продолжить", callback_data: "collection_finish" }], cancelKeyboard[0]] } });
+      return;
+    }
+    if (callback?.data === "collection_finish") {
+      const uid = String(callback.from.id), state = store.collectionStates[uid];
+      if (!state || state.step !== "finish") {
+        await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: "Начни заново через меню." });
+        return;
+      }
+      await telegram("answerCallbackQuery", { callback_query_id: callback.id });
+      await finishCollectionSetup(uid, callback.message.chat.id, state, telegram);
       return;
     }
     if (msg?.text && msg.chat?.id && !msg.text.trim().startsWith("/")) {
-      const uid = String(msg.from.id);
-      const state = store.collectionStates[uid];
+      const uid = String(msg.from.id), state = store.collectionStates[uid];
       if (state?.step === "phone") {
-        const phone = msg.text.trim();
-        const digits = phone.replace(/\D/g, "");
+        const phone = msg.text.trim(), digits = phone.replace(/\\D/g, "");
         if (digits.length < 10 || digits.length > 15) {
-          await telegram("sendMessage", { chat_id: msg.chat.id, text: "Проверь номер: нужно от 10 до 15 цифр. Введи номер ещё раз или нажми «Отмена».", reply_markup: { inline_keyboard: [[{ text: "Отмена", callback_data: "collection_menu" }]] } });
+          await telegram("sendMessage", { chat_id: msg.chat.id, text: "Проверь номер: нужно от 10 до 15 цифр. Введи номер ещё раз или нажми «Отмена».", reply_markup: { inline_keyboard: cancelKeyboard } });
           return;
         }
-        store.users[uid] = { ...(store.users[uid] || {}), bank: state.bank, phone };
-        delete store.collectionStates[uid];
-        let token = crypto.randomBytes(18).toString("hex");
-        store.collectionLinks[token] = { userId: uid, createdAt: Date.now() };
+        state.phone = phone;
+        if (state.mode === "edit") {
+          store.users[uid] = { ...(store.users[uid] || {}), bank: state.bank, phone };
+          for (const item of (store.collections[uid] || [])) { item.bank = state.bank; item.phone = phone; }
+          delete store.collectionStates[uid];
+          saveStore();
+          await telegram("sendMessage", { chat_id: msg.chat.id, text: "Реквизиты сохранены и обновлены во всех твоих сборах.", reply_markup: { inline_keyboard: [[{ text: "Мои сборы", callback_data: "collection_list" }], cancelKeyboard[0]] } });
+        } else {
+          state.step = "comment";
+          saveStore();
+          await telegram("sendMessage", { chat_id: msg.chat.id, text: "Добавь комментарий к сбору: на что собираешь? Его увидят люди перед переводом. Можно пропустить.", reply_markup: { inline_keyboard: [[{ text: "Без комментария", callback_data: "collection_skip_comment" }], cancelKeyboard[0]] } });
+        }
+        return;
+      }
+      if (state?.step === "comment") {
+        state.comment = msg.text.trim().slice(0, 500);
+        state.step = "finish";
         saveStore();
-        const me = await telegram("getMe", {});
-        const username = me?.result?.username;
-        if (!me?.ok || !username) {
-          await telegram("sendMessage", { chat_id: msg.chat.id, text: "Не удалось создать ссылку. Попробуй ещё раз через «Создать сбор».", reply_markup: { inline_keyboard: [[{ text: "В меню", callback_data: "collection_menu" }]] } });
-          return;
-        }
-        const link = "https://t.me/" + username + "?start=collect_" + token;
-        const doneText = state.mode === "edit" ? "Реквизиты сохранены и обновлены." : "Сбор создан! Вот твоя индивидуальная ссылка:";
-        await telegram("sendMessage", { chat_id: msg.chat.id, text: doneText + "\n\nБанк: " + state.bank + "\nНомер: " + phone + "\n\n" + link, reply_markup: { inline_keyboard: [[{ text: "В меню", callback_data: "collection_menu" }]] } });
+        await finishCollectionSetup(uid, msg.chat.id, state, telegram);
         return;
       }
     }
-    if (msg?.text && msg.chat?.id && msg.text.trim().split(/\s+/)[0].startsWith("/start")) {
-      const payload = msg.text.trim().split(/\s+/)[1] || "";
+    if (msg?.text && msg.chat?.id && msg.text.trim().split(/\\s+/)[0].startsWith("/start")) {
+      const payload = msg.text.trim().split(/\\s+/)[1] || "";
       if (payload.startsWith("collect_")) {
-        const token = payload.slice("collect_".length);
-        const link = store.collectionLinks[token];
+        const token = payload.slice("collect_".length), link = store.collectionLinks[token];
         const owner = link && store.users[link.userId];
-        if (!owner?.bank || !owner?.phone) {
-          await telegram("sendMessage", { chat_id: msg.chat.id, text: "Эта ссылка больше недействительна или реквизиты ещё не настроены." });
-        } else {
-          await telegram("sendMessage", { chat_id: msg.chat.id, text: "Реквизиты для перевода:\nБанк: " + owner.bank + "\nНомер телефона: " + owner.phone });
-        }
+        const collection = link?.collectionId && (store.collections[link.userId] || []).find(x => x.id === link.collectionId);
+        const bank = collection?.bank || owner?.bank, phone = collection?.phone || owner?.phone;
+        const comment = collection?.comment || "";
+        if (!bank || !phone) await telegram("sendMessage", { chat_id: msg.chat.id, text: "Эта ссылка больше недействительна или реквизиты ещё не настроены." });
+        else await telegram("sendMessage", { chat_id: msg.chat.id, text: "Сбор №" + (collection?.number || "") + (comment ? "\\nНа что собирают: " + comment : "") + "\\n\\nРеквизиты для перевода:\\nБанк: " + bank + "\\nНомер телефона: " + phone });
         return;
       }
       await mainMenu(msg.chat.id);
