@@ -345,7 +345,7 @@ async function finishCollectionSetup(uid, chatId, state, telegram) {
   store.collectionLinks[token] = { userId: uid, collectionId: id, createdAt: Date.now() };
   delete store.collectionStates[uid];
   saveStore();
-  await telegram("sendMessage", { chat_id: chatId, text: "Сбор №" + number + " создан!\\n" + (item.comment ? "Комментарий: " + item.comment + "\\n" : "") + "\\nИндивидуальная ссылка:\\n" + link, reply_markup: { inline_keyboard: [[{ text: "Мои сборы", callback_data: "collection_list" }], [{ text: "В меню", callback_data: "collection_menu" }]] } });
+  await telegram("sendMessage", { chat_id: chatId, text: "Сбор №" + number + " создан!\n" + (item.comment ? "Комментарий: " + item.comment + "\n" : "") + "\nИндивидуальная ссылка:\n" + link, reply_markup: { inline_keyboard: [[{ text: "Мои сборы", callback_data: "collection_list" }], [{ text: "В меню", callback_data: "collection_menu" }]] } });
 }
 app.post("/telegram/webhook", async (req, res) => {
   if (WEBHOOK_SECRET && req.get("X-Telegram-Bot-Api-Secret-Token") !== WEBHOOK_SECRET) return res.sendStatus(403);
@@ -410,7 +410,7 @@ app.post("/telegram/webhook", async (req, res) => {
         await telegram("sendMessage", { chat_id: callback.message.chat.id, text: "Сбор не найден.", reply_markup: { inline_keyboard: cancelKeyboard } });
         return;
       }
-      await telegram("sendMessage", { chat_id: callback.message.chat.id, text: "Сбор №" + item.number + "\\nБанк: " + item.bank + "\\nНомер: " + item.phone + (item.comment ? "\\nКомментарий: " + item.comment : "") + "\\n\\nИндивидуальная ссылка:\\n" + item.link, reply_markup: { inline_keyboard: [[{ text: "Назад к моим сборам", callback_data: "collection_list" }], cancelKeyboard[0]] } });
+      await telegram("sendMessage", { chat_id: callback.message.chat.id, text: "Сбор №" + item.number + "\nБанк: " + item.bank + "\nНомер: " + item.phone + (item.comment ? "\nКомментарий: " + item.comment : "") + "\n\nИндивидуальная ссылка:\n" + item.link, reply_markup: { inline_keyboard: [[{ text: "Назад к моим сборам", callback_data: "collection_list" }], cancelKeyboard[0]] } });
       return;
     }
     if (callback?.data?.startsWith("collection_bank_")) {
@@ -455,7 +455,7 @@ app.post("/telegram/webhook", async (req, res) => {
     if (msg?.text && msg.chat?.id && !msg.text.trim().startsWith("/")) {
       const uid = String(msg.from.id), state = store.collectionStates[uid];
       if (state?.step === "phone") {
-        const phone = msg.text.trim(), digits = phone.replace(/\\D/g, "");
+        const phone = msg.text.trim(), digits = phone.replace(/\D/g, "");
         if (digits.length < 10 || digits.length > 15) {
           await telegram("sendMessage", { chat_id: msg.chat.id, text: "Проверь номер: нужно от 10 до 15 цифр. Введи номер ещё раз или нажми «Отмена».", reply_markup: { inline_keyboard: cancelKeyboard } });
           return;
@@ -482,8 +482,8 @@ app.post("/telegram/webhook", async (req, res) => {
         return;
       }
     }
-    if (msg?.text && msg.chat?.id && msg.text.trim().split(/\\s+/)[0].startsWith("/start")) {
-      const payload = msg.text.trim().split(/\\s+/)[1] || "";
+    if (msg?.text && msg.chat?.id && msg.text.trim().split(/\s+/)[0].startsWith("/start")) {
+      const payload = msg.text.trim().split(/\s+/)[1] || "";
       if (payload.startsWith("collect_")) {
         const token = payload.slice("collect_".length), link = store.collectionLinks[token];
         const owner = link && store.users[link.userId];
@@ -491,7 +491,7 @@ app.post("/telegram/webhook", async (req, res) => {
         const bank = collection?.bank || owner?.bank, phone = collection?.phone || owner?.phone;
         const comment = collection?.comment || "";
         if (!bank || !phone) await telegram("sendMessage", { chat_id: msg.chat.id, text: "Эта ссылка больше недействительна или реквизиты ещё не настроены." });
-        else await telegram("sendMessage", { chat_id: msg.chat.id, text: "Сбор №" + (collection?.number || "") + (comment ? "\\nНа что собирают: " + comment : "") + "\\n\\nРеквизиты для перевода:\\nБанк: " + bank + "\\nНомер телефона: " + phone });
+        else await telegram("sendMessage", { chat_id: msg.chat.id, text: "Сбор №" + (collection?.number || "") + (comment ? "\nНа что собирают: " + comment : "") + "\n\nРеквизиты для перевода:\nБанк: " + bank + "\nНомер телефона: " + phone });
         return;
       }
       await mainMenu(msg.chat.id);
