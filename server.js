@@ -382,12 +382,12 @@ app.post("/telegram/webhook", async (req, res) => {
       await telegram("sendMessage", { chat_id: callback.message.chat.id, text: "Введи номер телефона, привязанный к выбранному банку:", reply_markup: { inline_keyboard: [[{ text: "Отмена", callback_data: "collection_menu" }]] } });
       return;
     }
-    if (msg?.text && msg.chat?.id && /^\\+?\\d[\\d ()-]{8,18}$/.test(msg.text.trim())) {
+    if (msg?.text && msg.chat?.id && !msg.text.trim().startsWith("/")) {
       const uid = String(msg.from.id);
       const state = store.collectionStates[uid];
       if (state?.step === "phone") {
         const phone = msg.text.trim();
-        const digits = phone.replace(/\\D/g, "");
+        const digits = phone.replace(/\D/g, "");
         if (digits.length < 10 || digits.length > 15) {
           await telegram("sendMessage", { chat_id: msg.chat.id, text: "Проверь номер: нужно от 10 до 15 цифр. Введи номер ещё раз или нажми «Отмена».", reply_markup: { inline_keyboard: [[{ text: "Отмена", callback_data: "collection_menu" }]] } });
           return;
@@ -405,12 +405,12 @@ app.post("/telegram/webhook", async (req, res) => {
         }
         const link = "https://t.me/" + username + "?start=collect_" + token;
         const doneText = state.mode === "edit" ? "Реквизиты сохранены и обновлены." : "Сбор создан! Вот твоя индивидуальная ссылка:";
-        await telegram("sendMessage", { chat_id: msg.chat.id, text: doneText + "\\n\\nБанк: " + state.bank + "\\nНомер: " + phone + "\\n\\n" + link, reply_markup: { inline_keyboard: [[{ text: "В меню", callback_data: "collection_menu" }]] } });
+        await telegram("sendMessage", { chat_id: msg.chat.id, text: doneText + "\n\nБанк: " + state.bank + "\nНомер: " + phone + "\n\n" + link, reply_markup: { inline_keyboard: [[{ text: "В меню", callback_data: "collection_menu" }]] } });
         return;
       }
     }
-    if (msg?.text && msg.chat?.id && msg.text.trim().split(/\\s+/)[0].startsWith("/start")) {
-      const payload = msg.text.trim().split(/\\s+/)[1] || "";
+    if (msg?.text && msg.chat?.id && msg.text.trim().split(/\s+/)[0].startsWith("/start")) {
+      const payload = msg.text.trim().split(/\s+/)[1] || "";
       if (payload.startsWith("collect_")) {
         const token = payload.slice("collect_".length);
         const link = store.collectionLinks[token];
@@ -418,7 +418,7 @@ app.post("/telegram/webhook", async (req, res) => {
         if (!owner?.bank || !owner?.phone) {
           await telegram("sendMessage", { chat_id: msg.chat.id, text: "Эта ссылка больше недействительна или реквизиты ещё не настроены." });
         } else {
-          await telegram("sendMessage", { chat_id: msg.chat.id, text: "Реквизиты для перевода:\\nБанк: " + owner.bank + "\\nНомер телефона: " + owner.phone });
+          await telegram("sendMessage", { chat_id: msg.chat.id, text: "Реквизиты для перевода:\nБанк: " + owner.bank + "\nНомер телефона: " + owner.phone });
         }
         return;
       }
