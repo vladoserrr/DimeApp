@@ -21,9 +21,9 @@ app.use(express.static(path.join(__dirname, "public")));
 function readStore() {
   try {
     const data = JSON.parse(fs.readFileSync(STORE_FILE, "utf8"));
-    return { users: data.users || {}, votes: data.votes || {}, responses: data.responses || {}, deliveries: data.deliveries || {}, starsLog: data.starsLog || {}, loginCodes: data.loginCodes || {} };
+    return { users: data.users || {}, votes: data.votes || {}, responses: data.responses || {}, deliveries: data.deliveries || {}, starsLog: data.starsLog || {}, loginCodes: data.loginCodes || {}, collectionStates: data.collectionStates || {}, collectionLinks: data.collectionLinks || {} };
   } catch {
-    return { users: {}, votes: {}, responses: {}, deliveries: {}, starsLog: {}, loginCodes: {} };
+    return { users: {}, votes: {}, responses: {}, deliveries: {}, starsLog: {}, loginCodes: {}, collectionStates: {}, collectionLinks: {} };
   }
 }
 let store = readStore();
@@ -338,6 +338,93 @@ app.post("/telegram/webhook", async (req, res) => {
     return r.json();
   }
   try {
+    const mainMenu = async (chatId, text = "Выбери действие:") => {
+      await telegram("sendMessage", { chat_id: chatId, text, reply_markup: { inline_keyboard: [
+        [{ text: "Создать сбор", callback_data: "collection_create" }],
+        [{ text: "Мои реквизиты", callback_data: "collection_details" }]
+      ] } });
+    };
+    if (callback?.data === "collection_menu" && callback.message?.chat?.id) {
+      delete store.collectionStates[String(callback.from.id)];
+      saveStore();
+      await telegram("answerCallbackQuery", { callback_query_id: callback.id });
+      await mainMenu(callback.message.chat.id);
+      return;
+    }
+    if (callback?.data === "collection_create" || callback?.data === "collection_details") {
+      const uid = String(callback.from.id);
+      const mode = callback.data === "collection_create" ? "create" : "edit";
+      store.collectionStates[uid] = { mode, step: "bank" };
+      saveStore();
+      await telegram("answerCallbackQuery", { callback_query_id: callback.id });
+      await telegram("sendMessage", { chat_id: callback.message.chat.id, text: mode === "create" ? "Выбери банк для сбора:" : "Изменение реквизитов. Выбери банк:", reply_markup: { inline_keyboard: [
+        [{ text: "Сбер", callback_data: "collection_bank_sber" }],
+        [{ text: "Т-Банк", callback_data: "collection_bank_tbank" }],
+        [{ text: "ВТБ", callback_data: "collection_bank_vtb" }],
+        [{ text: "Озон", callback_data: "collection_bank_ozon" }],
+        [{ text: "Отмена", callback_data: "collection_menu" }]
+      ] } });
+      return;
+    }
+    if (callback?.data?.startsWith("collection_bank_")) {
+      const uid = String(callback.from.id);
+      const state = store.collectionStates[uid];
+      const banks = { sber: "Сбер", tbank: "Т-Банк", vtb: "ВТБ", ozon: "Озон" };
+      const bank = banks[callback.data.slice("collection_bank_".length)];
+      if (!state || !bank) {
+        await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: "Начни настройку заново." });
+        return;
+      }
+      state.bank = bank;
+      state.step = "phone";
+      saveStore();
+      await telegram("answerCallbackQuery", { callback_query_id: callback.id });
+      await telegram("sendMessage", { chat_id: callback.message.chat.id, text: "Введи номер телефона, привязанный к выбранному банку:", reply_markup: { inline_keyboard: [[{ text: "Отмена", callback_data: "collection_menu" }]] } });
+      return;
+    }
+    if (msg?.text && msg.chat?.id && /^\\+?\\d[\\d ()-]{8,18}$/.test(msg.text.trim())) {
+      const uid = String(msg.from.id);
+      const state = store.collectionStates[uid];
+      if (state?.step === "phone") {
+        const phone = msg.text.trim();
+        const digits = phone.replace(/\\D/g, "");
+        if (digits.length < 10 || digits.length > 15) {
+          await telegram("sendMessage", { chat_id: msg.chat.id, text: "Проверь номер: нужно от 10 до 15 цифр. Введи номер ещё раз или нажми «Отмена».", reply_markup: { inline_keyboard: [[{ text: "Отмена", callback_data: "collection_menu" }]] } });
+          return;
+        }
+        store.users[uid] = { ...(store.users[uid] || {}), bank: state.bank, phone };
+        delete store.collectionStates[uid];
+        let token = crypto.randomBytes(18).toString("hex");
+        store.collectionLinks[token] = { userId: uid, createdAt: Date.now() };
+        saveStore();
+        const me = await telegram("getMe", {});
+        const username = me?.result?.username;
+        if (!me?.ok || !username) {
+          await telegram("sendMessage", { chat_id: msg.chat.id, text: "Не удалось создать ссылку. Попробуй ещё раз через «Создать сбор».", reply_markup: { inline_keyboard: [[{ text: "В меню", callback_data: "collection_menu" }]] } });
+          return;
+        }
+        const link = "https://t.me/" + username + "?start=collect_" + token;
+        const doneText = state.mode === "edit" ? "Реквизиты сохранены и обновлены." : "Сбор создан! Вот твоя индивидуальная ссылка:";
+        await telegram("sendMessage", { chat_id: msg.chat.id, text: doneText + "\\n\\nБанк: " + state.bank + "\\nНомер: " + phone + "\\n\\n" + link, reply_markup: { inline_keyboard: [[{ text: "В меню", callback_data: "collection_menu" }]] } });
+        return;
+      }
+    }
+    if (msg?.text && msg.chat?.id && msg.text.trim().split(/\\s+/)[0].startsWith("/start")) {
+      const payload = msg.text.trim().split(/\\s+/)[1] || "";
+      if (payload.startsWith("collect_")) {
+        const token = payload.slice("collect_".length);
+        const link = store.collectionLinks[token];
+        const owner = link && store.users[link.userId];
+        if (!owner?.bank || !owner?.phone) {
+          await telegram("sendMessage", { chat_id: msg.chat.id, text: "Эта ссылка больше недействительна или реквизиты ещё не настроены." });
+        } else {
+          await telegram("sendMessage", { chat_id: msg.chat.id, text: "Реквизиты для перевода:\\nБанк: " + owner.bank + "\\nНомер телефона: " + owner.phone });
+        }
+        return;
+      }
+      await mainMenu(msg.chat.id);
+      return;
+    }
     if (callback?.data === "get_login_code" && callback.from?.id && callback.message?.chat?.id) {
       const userId = String(callback.from.id);
       for (const [hash, entry] of Object.entries(store.loginCodes)) if (entry.userId === userId || entry.expiresAt < Date.now()) delete store.loginCodes[hash];
